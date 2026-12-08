@@ -1,0 +1,8 @@
+{
+  "$comment": "曲库索引（浏览器兜底）：桌面版优先用 _auto.json；这里列 songs，并在 musics/ 下建同名目录",
+  "songs": [
+    {
+      "folder": "狐火ノ宮"
+    }
+  ]
+}

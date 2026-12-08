@@ -1,0 +1,23 @@
+# AI / 本地记忆，不进仓库
+.codely-cli/
+.workbuddy/
+.workbuddy-ai/
+.cleanup-backup/
+
+# 构建产物
+desktop/StarfallVortex.exe
+desktop/installer/build/
+desktop/waste/
+dist/
+
+# 运行时用户数据
+desktop/hitsounds/*
+!desktop/hitsounds/.gitkeep
+desktop/musics/_auto.json
+
+# 系统文件
+desktop/desktop.ini
+Thumbs.db
+.DS_Store
+*.log
+*.tmp

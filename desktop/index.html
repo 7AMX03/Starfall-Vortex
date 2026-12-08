@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Starfall Vortex · 四键下落式音游</title>
+<link rel="icon" href="icon.ico" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+  <canvas id="stage"></canvas>
+
+  <div id="hud" class="hud hidden">
+    <div class="hud-bar">
+      <div class="hud-block">
+        <span class="hud-label">SCORE</span>
+        <strong id="score">000000</strong>
+      </div>
+      <div class="hud-progress"><i id="progressFill"></i></div>
+      <div class="hud-block right">
+        <span class="hud-label">ACC</span>
+        <strong id="accuracy">100.00%</strong>
+      </div>
+    </div>
+    <div class="hud-sub">
+      <span id="speedLabel">4K</span>
+    </div>
+  </div>
+
+  <!-- 选歌 / 谱面预览（osu! 风格） -->
+  <div id="menu" class="screen menu-screen">
+    <section id="viewPlay" class="view play-view">
+      <img id="coverImg" class="beatmap-bg" alt="" />
+      <div class="beatmap-scrim"></div>
+      <span id="coverTitle" class="visually-hidden"></span>
+
+      <!-- 左侧折叠导航（默认收起，鼠标靠近展开） -->
+      <aside class="side-rail" id="sideRail">
+        <div class="rail-grip"><span>›</span></div>
+        <div class="rail-panel">
+          <button type="button" class="rail-btn" id="btnModePanel"><i>◈</i><b>模式</b></button>
+          <button type="button" class="rail-btn" id="btnMods"><i>⚙</i><b>设置</b></button>
+        </div>
+      </aside>
+
+      <!-- 右侧栏：按钮固定在顶部，谱面列表占满剩余高度并可滚动 -->
+      <div class="select-side">
+        <header class="select-top">
+          <div class="select-tools">
+            <div class="select-actions">
+              <button type="button" class="act-btn" id="btnImport" title="导入 .mcz / .osz 谱面包到曲库">
+                <i>⇩</i><span>导入</span>
+              </button>
+              <button type="button" class="act-btn" id="btnGroup" title="切换排序方式">
+                <i>▦</i><span id="groupLabel">旧→新</span>
+              </button>
+              <button type="button" class="act-btn" id="btnFav" title="左键切换收藏夹 · 右键新建收藏夹">
+                <i>★</i><span id="favLabel">收藏夹</span>
+              </button>
+              <button type="button" class="act-btn" id="btnSearch" title="搜索谱面">
+                <i>⌕</i><span>搜索</span>
+              </button>
+            </div>
+
+            <div class="select-search hidden" id="searchBox">
+              <span class="search-ico">⌕</span>
+              <input id="optSearch" type="text" placeholder="搜索：歌名 / 艺术家 / 难度" autocomplete="off" spellcheck="false" />
+              <button type="button" class="search-close" id="btnSearchClose">✕</button>
+            </div>
+
+            <!-- 收藏夹下拉：左键点收藏夹按钮展开 -->
+            <div class="fav-menu hidden" id="favMenu">
+              <div class="fav-menu-list" id="favMenuList"></div>
+              <div class="fav-menu-new">
+                <input id="favNewInput" type="text" placeholder="新收藏夹名称" maxlength="20" autocomplete="off" spellcheck="false" />
+                <button type="button" id="btnFavNew">新建</button>
+              </div>
+            </div>
+          </div>
+        </header>
+        <div class="beatmap-list" id="chartList"></div>
+      </div>
+
+      <!-- 收藏到收藏夹：左键收藏 / 右键取消，可连续点多选 -->
+      <div class="fav-picker hidden" id="favPicker">
+        <div class="fav-picker-card" role="dialog" aria-label="选择收藏夹">
+          <div class="fav-picker-head">
+            <span class="fav-picker-kicker">COLLECTIONS</span>
+            <span class="fav-picker-title" id="favPickerTitle">收藏到收藏夹</span>
+            <button type="button" class="fav-picker-close" id="btnFavPickerClose">✕</button>
+          </div>
+          <div class="fav-picker-list" id="favPickerList"></div>
+          <div class="fav-picker-foot">
+            <input id="favPickerNewInput" type="text" placeholder="新建收藏夹…" maxlength="20" autocomplete="off" spellcheck="false" />
+            <button type="button" id="btnFavPickerNew">新建</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 自绘确认框：替换 window.confirm（WebView2 里那个原生框会带 starfall.local 标题，很突兀） -->
+      <div class="confirm-dialog hidden" id="confirmDialog">
+        <div class="confirm-card" role="dialog" aria-modal="true" aria-label="确认">
+          <p class="confirm-msg" id="confirmMsg"></p>
+          <div class="confirm-actions">
+            <button type="button" class="confirm-btn" id="btnConfirmCancel">取消</button>
+            <button type="button" class="confirm-btn danger" id="btnConfirmOk">确定</button>
+          </div>
+        </div>
+      </div>
+
+      <input type="file" id="importFile" accept=".mcz,.osz" multiple hidden />
+      <div class="toast hidden" id="toast"></div>
+
+      <!-- 模式弹窗：7 个模式格子，hover 时在按钮上方冒出小窗口（名字+解释+可调滑条），底部速度 + RESET -->
+      <div class="mode-modal hidden" id="modeModal">
+        <canvas class="speed-preview hidden" id="speedPreview" width="126" height="508" aria-hidden="true"></canvas>
+        <div class="mode-card" role="dialog" aria-label="模式">
+          <div class="mode-head">
+            <span class="mode-kicker">MODIFICATIONS</span>
+            <h2>模式</h2>
+            <button type="button" class="mode-close" id="btnModeClose">✕</button>
+          </div>
+          <div class="mode-body">
+            <div class="mode-grid" id="modeGrid"></div>
+          </div>
+          <div class="mode-foot">
+            <div class="mode-speed">
+              <span title="以本谱主 BPM 为 1×；0 = 谱面静止彩蛋">下落速度</span>
+              <input type="range" id="optFallSpeed" min="-100" max="100" step="1" value="1" title="0 = 谱面静止彩蛋" />
+              <b id="fallSpeedVal">0</b>
+            </div>
+            <button type="button" class="btn ghost" id="btnModeReset">重置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 谱面详情浮窗：点谱面行才出现，标题栏可拖动，右上角可关闭 -->
+      <div class="beatmap-modal hidden" id="beatmapModal">
+        <div class="beatmap-card" role="dialog" aria-label="谱面信息">
+          <div class="modal-head">
+            <span class="modal-kicker">BEATMAP INFO</span>
+            <button type="button" class="modal-close" id="btnModalClose">✕</button>
+          </div>
+
+          <div class="song-head">
+            <div class="song-top">
+              <img class="song-cover hidden" id="infoCover" alt="" />
+              <div class="song-text">
+                <h2 class="song-title" id="infoTitle">Starfall Vortex</h2>
+                <p class="song-by" id="infoArtist">作者: —</p>
+              </div>
+            </div>
+
+            <div class="song-stats">
+              <span>长度: <b id="infoLength">0:00</b></span>
+              <span>BPM: <b id="infoBpm">--</b></span>
+              <span>物件数: <b id="infoNotes">0</b></span>
+            </div>
+
+            <div class="density-strip" id="densityStrip">
+              <div class="density-canvas">
+                <canvas id="densityGraph"></canvas>
+                <div class="density-tip hidden" id="densityTip"></div>
+              </div>
+              <div class="density-read">
+                <span>峰值 <b id="densityPeak">—</b></span>
+                <span>平均 <b id="densityAvg">—</b></span>
+                <span class="density-scale" id="densityScale">量程 30键/s</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-foot">
+            <div class="modal-foot-info">
+              <div class="foot-diff" id="infoDiff">—</div>
+              <div class="foot-creator" id="infoCreator">作者: —</div>
+            </div>
+
+            <button type="button" class="opts-fav modal-fav-bottom" id="btnModalFav" title="收藏到当前收藏夹" aria-label="收藏本谱">
+              <span class="modal-fav-star" id="modalFavStar">☆</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="viewSettings" class="view subpage hidden">
+      <div class="subpage-inner">
+        <header class="browse-head">
+          <p class="eyebrow">SETTINGS</p>
+          <h1>设置</h1>
+          <p class="browse-sub">调整音量与打击音</p>
+        </header>
+        <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="set-title">全局音量</div>
+              <div class="set-desc">所有声音的总音量</div>
+            </div>
+            <div class="set-slider">
+              <input type="range" id="optVolMaster" min="0" max="100" step="1" value="100" />
+              <b id="volMasterVal">100%</b>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div class="set-title">音乐音量</div>
+              <div class="set-desc">歌曲音轨的音量</div>
+            </div>
+            <div class="set-slider">
+              <input type="range" id="optVolMusic" min="0" max="100" step="1" value="100" />
+              <b id="volMusicVal">100%</b>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div class="set-title">音效音量</div>
+              <div class="set-desc">按键打击音的音量</div>
+            </div>
+            <div class="set-slider">
+              <input type="range" id="optVolEffect" min="0" max="100" step="1" value="80" />
+              <b id="volEffectVal">80%</b>
+            </div>
+          </div>
+          <div class="hit-section">
+            <div class="hit-head">
+              <div>
+                <div class="set-title">打击音</div>
+                <div class="set-desc">当前：<span id="hitSoundCurrent">默认打击音</span></div>
+              </div>
+              <div class="hit-head-actions">
+                <button type="button" class="btn ghost" id="btnPreviewHit">试听</button>
+                <button type="button" class="btn ghost" id="btnImportHit">导入音频</button>
+              </div>
+            </div>
+            <div class="hit-list" id="hitList"></div>
+            <input type="file" id="hitFile" accept=".wav,.mp3,.ogg,.m4a,.flac,.aac,.opus,audio/*" hidden />
+          </div>
+          <div class="settings-row settings-junk-row" id="rowJunk">
+            <div>
+              <div class="set-title">自动检测</div>
+              <div class="set-desc" id="junkDesc">扫描打包中间产物和临时/缓存文件</div>
+            </div>
+            <button type="button" class="btn ghost" id="btnScanJunk">检测</button>
+          </div>
+          <div class="junk-list hidden" id="junkList"></div>
+          <div class="junk-actions hidden" id="junkActions">
+            <button type="button" class="btn ghost" id="btnSelectAllJunk">全选</button>
+            <button type="button" class="btn primary" id="btnMoveJunk">移入 waste</button>
+          </div>
+          <div class="settings-row" id="rowWaste">
+            <div>
+              <div class="set-title">临时文件</div>
+              <div class="set-desc" id="wasteDesc">清理运行目录下 waste 文件夹里的无用文件</div>
+            </div>
+            <button type="button" class="btn ghost" id="btnCleanWaste">清理</button>
+          </div>
+          <div class="settings-note">
+            游戏中 <kbd>Esc</kbd> 暂停 / 继续 · 长按 <kbd>`</kbd> / <kbd>~</kbd> 1 秒重开 · <kbd>F11</kbd> 全屏
+          </div>
+        </div>
+
+        <div class="settings-card about-card" id="aboutInSettings">
+          <div class="about-mark">SV</div>
+          <h2>Starfall Vortex</h2>
+          <p class="about-desc">
+            <b>SV</b> 是 <b>Speed Variety</b>（变速）的缩写——这是 Starfall Vortex 的核心。
+            谱面不再只是固定速度下落：BPM 与速度变化会直接改变音符的流动，
+            你要读的是节奏的呼吸，而不只是位置。曲目直接读取 Malody 谱面包（.mcz），
+            歌、谱面、封面、音轨都来自曲库目录。
+          </p>
+          <div class="about-grid">
+            <div><b>SV</b><span>变速核心</span></div>
+            <div><b>4K</b><span>下落式</span></div>
+            <div><b>Malody</b><span>谱面</span></div>
+            <div><b>7</b><span>模式</span></div>
+          </div>
+          <div class="about-keys">
+            <div><kbd>D</kbd><kbd>F</kbd><kbd>J</kbd><kbd>K</kbd><span>击打四条轨道</span></div>
+            <div><kbd>Enter</kbd><span>开始</span><kbd>Esc</kbd><span>暂停</span><kbd>`</kbd><span>长按重开</span></div>
+          </div>
+        </div>
+        <button class="btn ghost subpage-back" id="btnBackSettings" type="button">返回选歌</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="pause" class="screen hidden">
+    <div class="panel small">
+      <p class="eyebrow">PAUSED</p>
+      <h2>已暂停</h2>
+      <div class="actions">
+        <button class="btn primary" id="btnResume" type="button">继续 <kbd>Esc</kbd></button>
+        <button class="btn" id="btnRestart" type="button">重新开始 <kbd>R</kbd></button>
+        <button class="btn ghost" id="btnQuit" type="button">返回选歌</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="result" class="screen hidden">
+    <div class="panel">
+      <p class="eyebrow" id="resultTitle">RESULT</p>
+      <div class="rank" id="resultRank">S</div>
+      <div class="result-grid" id="resultBody"></div>
+      <div class="actions">
+        <button class="btn primary" id="btnRetry" type="button">再来一次 <kbd>Enter</kbd></button>
+        <button class="btn ghost" id="btnMenu" type="button">返回选歌</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-box">
+      <div class="drop-icon">⇩</div>
+      <strong>松开以导入谱面</strong>
+      <span>支持 .mcz / .osz，可多选</span>
+    </div>
+  </div>
+</div>
+
+<script src="mcz.js"></script>
+<script src="osu.js"></script>
+<script src="library.js"></script>
+<script src="player.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
