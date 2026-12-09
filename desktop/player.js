@@ -28,6 +28,7 @@
     this.volMaster = 1;
     this.volMusic = 1;
     this.volEffect = 0.8;
+    this.analyser = null;        // 音乐轨频谱分析（预留接口；当前音量条用的是试听音轨自己的 analyser）
     this.hitBuffer = null;       // 当前打击音
     this.hitUrl = '';
     this.noiseBuffer = null;
@@ -66,7 +67,18 @@
 
     this.musicGain = this.ctx.createGain();
     this.musicGain.gain.value = this.volMusic;
-    this.musicGain.connect(this.master);
+
+    // 音乐轨先过 AnalyserNode 再进全局（接口预留）。
+    // 打击音走 hitGain，不经过 analyser，避免击打声把频谱打乱。
+    if (this.ctx.createAnalyser) {
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.78;
+      this.musicGain.connect(this.analyser);
+      this.analyser.connect(this.master);
+    } else {
+      this.musicGain.connect(this.master);
+    }
 
     this.hitGain = this.ctx.createGain();
     this.hitGain.gain.value = this.volEffect;
@@ -290,6 +302,21 @@
     this.pausedAt = 0;
     this.t0 = 0;
     // 故意保留 this.buffer / bufferUrl：重开同一首歌不用再 fetch + decode。
+  };
+
+  // 取音乐轨频谱（0~255）。长度 = frequencyBinCount（fftSize 256 → 128）。
+  // 解码失败回退 <audio> 时没有 AnalyserNode，返回 null，画面跳过可视化。
+  AudioPlayer.prototype.getSpectrum = function (out) {
+    if (!this.analyser) return null;
+    const n = this.analyser.frequencyBinCount || 128;
+    let arr = out;
+    if (!arr || arr.length !== n) arr = new Uint8Array(n);
+    try {
+      this.analyser.getByteFrequencyData(arr);
+    } catch (e) {
+      return null;
+    }
+    return arr;
   };
 
   // 加载当前打击音；url 为空表示用内置默认打击音

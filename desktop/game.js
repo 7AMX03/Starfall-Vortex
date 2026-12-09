@@ -32,6 +32,11 @@
   // 歌曲库从 musics/ 目录读取（见 library.js），不再有内置假谱面
   let songs = [];
 
+  // 选歌试听：独立 <audio>，不跟游戏的 Web Audio 精确时钟混用。
+  // songId 记当前试听属于哪首歌——同一首歌换谱面不重播。
+  // 为了画左侧频谱，试听音频会接一次 MediaElementSource → gain → analyser。
+  const songPreview = { el: null, songId: '', url: '', source: null, gain: null, analyser: null };
+
   const canvas = document.getElementById('stage');
   const ctx = canvas.getContext('2d');
   const engine = window.SvAudio.create();
@@ -47,6 +52,9 @@
     progress: document.getElementById('progressFill'),
     speedLabel: document.getElementById('speedLabel'),
     chartList: document.getElementById('chartList'),
+    vizCanvas: document.getElementById('vizCanvas'),
+    optVizEnabled: document.getElementById('optVizEnabled'),
+    optVizPosition: document.getElementById('optVizPosition'),
     infoTitle: document.getElementById('infoTitle'),
     infoArtist: document.getElementById('infoArtist'),
     infoDiff: document.getElementById('infoDiff'),
@@ -1151,6 +1159,18 @@
         const group = btn.parentNode;
         const id = btn.dataset.folder;
         const next = !group.classList.contains('collapsed');
+
+        // 点别的曲目行也切到这首歌并试听：选中它的第一张谱，但不打断折叠操作
+        if (state.songId !== id) {
+          const song = songs.filter((s) => s.id === id)[0];
+          if (song && song.charts && song.charts.length) {
+            selectChart(id, song.charts[0].id, { keepCollapsed: true });
+          }
+        } else {
+          // 已经是当前歌：正在播就不动，暂停中（比如从设置页回来）则恢复
+          playSongPreview(currentSong(), currentDiff(), false);
+        }
+
         group.classList.toggle('collapsed', next);
         btn.setAttribute('aria-expanded', next ? 'false' : 'true');
         state.collapsed[id] = next;
@@ -1395,19 +1415,22 @@
   // 底部「当前谱面」块已移除，保留空函数供原有调用点使用
   function updateFoot() {}
 
-  function selectChart(songId, diffId) {
+  function selectChart(songId, diffId, opts) {
     state.songId = songId;
     state.difficulty = diffId;
     state.noSelection = false;
 
-    // 选中折叠中的曲目时自动展开
-    Array.prototype.forEach.call(el.chartList.querySelectorAll('.track-group'), (group) => {
-      if (group.dataset.song !== songId || !group.classList.contains('collapsed')) return;
-      group.classList.remove('collapsed');
-      state.collapsed[songId] = false;
-      const btn = group.querySelector('.track-folder');
-      if (btn) btn.setAttribute('aria-expanded', 'true');
-    });
+    // 选中折叠中的曲目时自动展开；点曲目目录行自己开合时传 keepCollapsed 跳过，
+    // 否则会把用户刚折叠的组又展开。
+    if (!(opts && opts.keepCollapsed)) {
+      Array.prototype.forEach.call(el.chartList.querySelectorAll('.track-group'), (group) => {
+        if (group.dataset.song !== songId || !group.classList.contains('collapsed')) return;
+        group.classList.remove('collapsed');
+        state.collapsed[songId] = false;
+        const btn = group.querySelector('.track-folder');
+        if (btn) btn.setAttribute('aria-expanded', 'true');
+      });
+    }
 
     Array.prototype.forEach.call(el.chartList.querySelectorAll('.track-card'), (card) => {
       card.classList.toggle('selected', card.dataset.song === songId && card.dataset.diff === diffId);
@@ -1417,6 +1440,7 @@
     updateBestLine();
     updateOpts();
     if (beatmapOpen()) requestAnimationFrame(drawDensity);
+    playSongPreview(currentSong(), currentDiff(), !!(opts && opts.previewFromStart));
   }
 
   // ---------- 模式弹窗 ----------
@@ -1728,6 +1752,7 @@
 
   function applyVolumes(save) {
     engine.setVolumes(volumeSettings.master, volumeSettings.music, volumeSettings.effect);
+    syncPreviewVolume();
     const ui = [
       [el.optVolMaster, el.volMasterVal, volumeSettings.master],
       [el.optVolMusic, el.volMusicVal, volumeSettings.music],
@@ -1749,6 +1774,165 @@
       volumeSettings[key] = clampVolume(Number(input.value) / 100, volumeSettings[key]);
       applyVolumes(true);
     });
+  }
+
+  // ---------- 选歌试听 ----------
+  // 游戏音轨走 Web Audio 精确时钟，试听只是背景播放，用独立的 media 元素，
+  // 避免两套时钟互相干扰，也方便切歌时只改 currentTime。
+  function previewAudio() {
+    if (!songPreview.el) {
+      const a = new Audio();
+      a.preload = 'auto';
+      a.addEventListener('ended', onPreviewEnded);
+      songPreview.el = a;
+    }
+    return songPreview.el;
+  }
+
+  function previewVolume() {
+    return Math.max(0, Math.min(1, volumeSettings.master * volumeSettings.music));
+  }
+
+  // 接上 Web Audio 后音量由 gain 控制，元素音量保持 1，避免二次衰减。
+  function syncPreviewVolume() {
+    const v = previewVolume();
+    if (songPreview.gain) {
+      try { songPreview.gain.gain.value = v; } catch (e) { /* 忽略 */ }
+    } else if (songPreview.el) {
+      try { songPreview.el.volume = v; } catch (e) { /* 忽略 */ }
+    }
+  }
+
+  // 把试听 <audio> 接进 Web Audio，才能取频谱画左侧可视化。
+  // MediaElementSource 每个元素只能建一次，所以缓存在 songPreview 里；
+  // 建失败（跨域 / 重复绑定）就退回普通 <audio>，只是没有频谱。
+  function ensurePreviewGraph() {
+    if (songPreview.analyser) return songPreview.analyser;
+
+    const a = previewAudio();
+    const ctx = engine.ensureCtx ? engine.ensureCtx() : null;
+    if (!ctx || !ctx.createMediaElementSource) return null;
+
+    if (ctx.state === 'suspended') {
+      try { ctx.resume(); } catch (e) { /* 自动播放策略拦下时静默 */ }
+    }
+
+    try {
+      const src = ctx.createMediaElementSource(a);
+      const gain = ctx.createGain();
+      gain.gain.value = previewVolume();
+      const an = ctx.createAnalyser();
+      an.fftSize = 256;
+      an.smoothingTimeConstant = 0.78;
+      src.connect(gain);
+      gain.connect(an);
+      an.connect(ctx.destination);
+      songPreview.source = src;
+      songPreview.gain = gain;
+      songPreview.analyser = an;
+      // 音量改由 gain 控制，元素音量拉满避免二次衰减
+      try { a.volume = 1; } catch (e) { /* 忽略 */ }
+      syncPreviewVolume();
+      return an;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function previewSpectrum(out) {
+    const an = songPreview.analyser;
+    if (!an) return null;
+    const n = an.frequencyBinCount || 128;
+    let arr = out;
+    if (!arr || arr.length !== n) arr = new Uint8Array(n);
+    try {
+      an.getByteFrequencyData(arr);
+    } catch (e) {
+      return null;
+    }
+    return arr;
+  }
+
+  // Malody 的 preview 是毫秒/1000，osu 没写 PreviewTime 时是 -1，都当「从头播」
+  function previewStartAt(diff, fromStart) {
+    if (fromStart) return 0;
+    const p = Number(diff && diff.preview);
+    return p > 0 ? p : 0;
+  }
+
+  function pauseSongPreview() {
+    const a = songPreview.el;
+    if (a && !a.paused) {
+      try { a.pause(); } catch (e) { /* 忽略 */ }
+    }
+  }
+
+  function stopSongPreview() {
+    const a = songPreview.el;
+    if (a) {
+      try { a.pause(); } catch (e) { /* 忽略 */ }
+      try { a.removeAttribute('src'); a.load(); } catch (e) { /* 忽略 */ }
+    }
+    songPreview.songId = '';
+    songPreview.url = '';
+  }
+
+  function resumeSongPreview() {
+    if (state.mode !== 'menu' || state.view !== 'play') return;
+    const a = songPreview.el;
+    if (!a || !a.getAttribute('src')) return;
+    const p = a.play();
+    if (p && p.catch) p.catch(() => { /* 自动播放被拦时静默 */ });
+  }
+
+  // 选中谱面后自动试听：从该谱的 preview 时间开始。
+  // 同一首歌换谱面不重播（保持当前播放位置）；fromStart 只给「播完随机下一首」用。
+  function playSongPreview(song, diff, fromStart) {
+    if (!song || state.mode !== 'menu' || state.view !== 'play') return;
+
+    const url = (diff && diff.audioUrl) || song.audioUrl || '';
+    if (!url) return;
+
+    const a = previewAudio();
+    ensurePreviewGraph();
+
+    // 同一首歌且正在播：切谱面不打断
+    if (songPreview.songId === song.id && !a.paused && !a.ended) return;
+
+    const startAt = previewStartAt(diff, fromStart);
+
+    // 同一首歌、同一个音轨：只调整位置继续播，不重新加载
+    if (songPreview.songId === song.id && songPreview.url === url) {
+      try { a.currentTime = startAt; } catch (e) { /* 元数据未就绪 */ }
+      resumeSongPreview();
+      return;
+    }
+
+    songPreview.songId = song.id;
+    songPreview.url = url;
+    syncPreviewVolume();
+    a.src = url;
+
+    const seek = () => {
+      try { a.currentTime = startAt; } catch (e) { /* 忽略 */ }
+      const p = a.play();
+      if (p && p.catch) p.catch(() => { /* 自动播放被拦时静默 */ });
+    };
+    // 元数据就绪后再 seek，否则 currentTime 赋值会被忽略
+    if (a.readyState >= 1) seek();
+    else a.addEventListener('loadedmetadata', seek, { once: true });
+  }
+
+  // 播完：随机换一首，从头开始
+  function onPreviewEnded() {
+    if (!songs.length || state.mode !== 'menu' || state.view !== 'play') return;
+    const pool = songs.filter((s) => s.id !== songPreview.songId);
+    const list = pool.length ? pool : songs;
+    const pick = list[Math.floor(Math.random() * list.length)];
+    const charts = (pick && pick.charts) || [];
+    if (!charts.length) return;
+    // 只换背景试听，不动列表选中和详情浮窗
+    playSongPreview(pick, charts[0], true);
   }
 
   let hitSounds = [{ file: '', name: '默认打击音', builtin: true }];
@@ -2278,6 +2462,9 @@
       queryJunk();
       requestHitSounds();
     }
+    // 设置页里要试听打击音，先把背景试听暂停；回选歌页再接着放
+    if (name === 'play') resumeSongPreview();
+    else pauseSongPreview();
   }
 
   // ---------- 布局 ----------
@@ -2309,6 +2496,7 @@
     view.pxPerSec = view.frozen ? 0 : ((approachPx * state.speed * mag) / 1.75) * (view.reverse ? -1 : 1);
 
     drawDensity();
+    resizeViz();
 
     // 窗口变小后浮窗可能被挤出可视区，夹回来（不写回 localStorage）
     // offsetWidth 为 0 说明浮窗当前不可见，跳过，免得用兜底尺寸把位置挪歪
@@ -2325,6 +2513,8 @@
     const diff = currentDiff();
     if (!song || !diff) return;
     stopSpeedPreview();
+    // 试听和游戏音轨不能同时响
+    stopSongPreview();
 
     state.speed = 1;
     state.offset = 0;
@@ -2423,6 +2613,8 @@
     el.menu.classList.remove('hidden');
     updateSongInfo();
     updateBestLine();
+    // 回到选歌界面，接着试听当前谱面
+    playSongPreview(currentSong(), currentDiff(), false);
   }
 
   function finish() {
@@ -2907,6 +3099,103 @@
     ctx.fillRect(view.x - 2, view.reverse ? view.h - 120 : 0, view.fieldW + 4, 120);
   }
 
+  // ---------- 主界面音频可视化白色频谱条 ----------
+  // 开关与位置存 localStorage；画布铺满选歌界面，由 drawMenuViz 按位置在对应边绘制。
+  // 数据来自试听音轨的 AnalyserNode，游玩/设置界面不绘制。
+  const VIZ_STORE = 'sv.viz';
+  let vizSettings = { enabled: true, position: 'left' };
+  let vizSpec = null;
+  let vizCtx = null;
+  let vizW = 0;
+  let vizH = 0;
+
+  function readVizSettings() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VIZ_STORE) || 'null');
+      if (raw && typeof raw === 'object') {
+        vizSettings.enabled = raw.enabled !== false;
+        if (['left', 'right', 'top', 'bottom'].indexOf(raw.position) >= 0) vizSettings.position = raw.position;
+      }
+    } catch (e) { /* 用默认值 */ }
+  }
+
+  function applyVizSettings(save) {
+    if (el.optVizEnabled) el.optVizEnabled.checked = vizSettings.enabled;
+    if (el.optVizPosition) el.optVizPosition.value = vizSettings.position;
+    if (el.vizCanvas) el.vizCanvas.classList.toggle('hidden', !vizSettings.enabled);
+    clearMenuViz();
+    if (save) {
+      try { localStorage.setItem(VIZ_STORE, JSON.stringify(vizSettings)); } catch (e) { /* 忽略 */ }
+    }
+  }
+
+  function resizeViz() {
+    const c = el.vizCanvas;
+    if (!c) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = c.clientWidth || window.innerWidth;
+    const h = c.clientHeight || window.innerHeight;
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (c.width !== pw) c.width = pw;
+    if (c.height !== ph) c.height = ph;
+    vizCtx = c.getContext ? c.getContext('2d') : null;
+    if (vizCtx && vizCtx.setTransform) vizCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    vizW = w;
+    vizH = h;
+  }
+
+  function clearMenuViz() {
+    if (vizCtx) vizCtx.clearRect(0, 0, vizW, vizH);
+  }
+
+  function drawMenuViz() {
+    if (!vizCtx || !vizW || !vizH || !vizSettings.enabled) return;
+    clearMenuViz();
+
+    const spec = previewSpectrum(vizSpec);
+    vizSpec = spec;
+    if (!spec || !spec.length) return;
+
+    // 粗而疏：4px 厚、8px 步进（条数约为旧的 1/4，每条更醒目），参考图那种大起伏。
+    // 只用低中频段、相邻 bin 线性插值、本帧峰值归一化，再叠确定性抖动避免右端平齐。
+    const step = 8;
+    const thick = 4;
+    const corner = 16;
+    const n = spec.length;
+    const pos = vizSettings.position;
+    const vertical = pos === 'left' || pos === 'right';
+    const spanPx = vertical ? vizH : vizW;                      // 沿边框可排布的长度
+    const maxLen = Math.max(1, Math.floor((vertical ? vizW : vizH) * 0.32)); // 条的最大长度
+    const count = Math.max(1, Math.floor((spanPx - corner * 2) / step));
+
+    // 只用低中频段（前 55%）：高频能量太低会让顶部一片空白
+    const band = Math.max(1, Math.floor(n * 0.55));
+    let peak = 24;
+    for (let k = 0; k < band; k++) if (spec[k] > peak) peak = spec[k];
+
+    for (let i = 0; i < count; i++) {
+      const along = corner + i * step;                          // 距角落起点、沿边框的距离
+      const frac = count > 1 ? i / (count - 1) : 0;
+      // 线性插值：相邻条不再取同一个 bin
+      const p = frac * (band - 1);
+      const b0 = Math.floor(p);
+      const b1 = Math.min(band - 1, b0 + 1);
+      const t = p - b0;
+      const val = spec[b0] * (1 - t) + spec[b1] * t;
+      // 指数 1.9 拉开峰谷：接近峰值的条很长，弱频段贴近 0，起伏更明显
+      const v = Math.pow(val / peak, 1.9);
+      // 确定性抖动（黄金比散列）：打破低频饱和造成的平齐
+      const jitter = 0.78 + 0.44 * ((i * 0.61803398875) % 1);
+      const len = Math.max(1, Math.round(v * maxLen * jitter));
+      vizCtx.fillStyle = v > 0.02 ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.28)';
+      if (pos === 'left') vizCtx.fillRect(0, vizH - along - thick, len, thick);
+      else if (pos === 'right') vizCtx.fillRect(vizW - len, vizH - along - thick, len, thick);
+      else if (pos === 'top') vizCtx.fillRect(along, 0, thick, len);
+      else vizCtx.fillRect(along, vizH - len, thick, len);
+    }
+  }
+
   function drawReceptors() {
     const laneW = view.laneW;
     const nh = 34;
@@ -3063,6 +3352,9 @@
 
     if (state.mode === 'play') update(dt);
     render();
+    // 音量条只在选歌页显示，进游戏/设置就清干净
+    if (state.mode === 'menu' && state.view === 'play') drawMenuViz();
+    else clearMenuViz();
   }
 
   // ---------- 输入 ----------
@@ -3080,13 +3372,7 @@
       return;
     }
 
-    if (e.code === 'Enter' || e.code === 'Space') {
-      if ((state.mode === 'menu' && state.view === 'play') || state.mode === 'result') {
-        e.preventDefault();
-        startGame();
-        return;
-      }
-    }
+    // 开局只走「左键双击谱面行」，不再用键盘快捷键进入谱面
 
     // 长按 ` / ~ 1 秒立即重开，不需要松手；提前松手则取消
     if (e.code === 'Backquote') {
@@ -3509,7 +3795,8 @@
   // 滚轮控制曲目沿弧形轨道滑动：自由位移 + 越界阻尼 + 松手回弹
   if (el.chartList) {
     el.chartList.addEventListener('wheel', (e) => {
-      if (state.mode !== 'menu' || state.view !== 'play' || beatmapOpen()) return;
+      // 详情浮窗打开时也要能滑列表：选中谱面不该锁住滚动
+      if (state.mode !== 'menu' || state.view !== 'play') return;
       e.preventDefault();
       const mul = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? arc.viewH : 1;
       arcWheel(e.deltaY * mul);
@@ -3535,7 +3822,7 @@
   }
 
   // 点空白处取消选中：只把「非交互元素」当作空白，列表行间空隙也算。
-  // 反馈是列表高亮消失 + 详情浮窗关闭；当前预览的曲目不变，所以按 Enter 仍能开始。
+  // 反馈是列表高亮消失 + 详情浮窗关闭；当前预览的曲目不变，所以按空格仍能开始。
   function clearChartSelection() {
     const selected = el.chartList.querySelectorAll('.track-card.selected');
     if (!selected.length && !beatmapOpen()) return;
@@ -3590,6 +3877,20 @@
   // ---------- 启动 ----------
   async function boot() {
     resize();
+    readVizSettings();
+    applyVizSettings(false);
+    if (el.optVizEnabled) {
+      el.optVizEnabled.addEventListener('change', () => {
+        vizSettings.enabled = !!el.optVizEnabled.checked;
+        applyVizSettings(true);
+      });
+    }
+    if (el.optVizPosition) {
+      el.optVizPosition.addEventListener('change', () => {
+        vizSettings.position = el.optVizPosition.value;
+        applyVizSettings(true);
+      });
+    }
     setView('play');
     requestHitSounds();
     requestAnimationFrame(frame);
@@ -3608,6 +3909,8 @@
 
     renderCharts();
     updateSongInfo();
+    // 启动后自动试听默认选中的谱面（从它的 preview 时间开始）
+    playSongPreview(currentSong(), currentDiff(), false);
 
     // 浮窗不自动打开，点谱面行才出现；只把上次拖到的位置取回来
     panelRestore();

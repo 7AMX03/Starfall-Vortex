@@ -44,6 +44,9 @@
         </div>
       </aside>
 
+      <!-- 主界面左侧白色频谱条：紧贴左边框、从下往上排列 -->
+      <canvas id="vizCanvas" class="menu-viz" aria-hidden="true"></canvas>
+
       <!-- 右侧栏：按钮固定在顶部，谱面列表占满剩余高度并可滚动 -->
       <div class="select-side">
         <header class="select-top">
@@ -196,6 +199,28 @@
         <div class="settings-card">
           <div class="settings-row">
             <div>
+              <div class="set-title">音频可视化</div>
+              <div class="set-desc">选歌界面边缘随音乐起伏的白色频谱条</div>
+            </div>
+            <label class="viz-toggle">
+              <input type="checkbox" id="optVizEnabled" checked />
+              <span>开启</span>
+            </label>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div class="set-title">可视化位置</div>
+              <div class="set-desc">频谱条显示在界面的哪条边</div>
+            </div>
+            <select id="optVizPosition">
+              <option value="left">左（默认）</option>
+              <option value="right">右</option>
+              <option value="top">上</option>
+              <option value="bottom">下</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <div>
               <div class="set-title">全局音量</div>
               <div class="set-desc">所有声音的总音量</div>
             </div>
@@ -279,7 +304,7 @@
           </div>
           <div class="about-keys">
             <div><kbd>D</kbd><kbd>F</kbd><kbd>J</kbd><kbd>K</kbd><span>击打四条轨道</span></div>
-            <div><kbd>Enter</kbd><span>开始</span><kbd>Esc</kbd><span>暂停</span><kbd>`</kbd><span>长按重开</span></div>
+            <div><span>双击谱面行开始</span><kbd>Esc</kbd><span>暂停</span><kbd>`</kbd><span>长按重开</span></div>
           </div>
         </div>
         <button class="btn ghost subpage-back" id="btnBackSettings" type="button">返回选歌</button>
@@ -305,7 +330,7 @@
       <div class="rank" id="resultRank">S</div>
       <div class="result-grid" id="resultBody"></div>
       <div class="actions">
-        <button class="btn primary" id="btnRetry" type="button">再来一次 <kbd>Enter</kbd></button>
+        <button class="btn primary" id="btnRetry" type="button">再来一次</button>
         <button class="btn ghost" id="btnMenu" type="button">返回选歌</button>
       </div>
     </div>

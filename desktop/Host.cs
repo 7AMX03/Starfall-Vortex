@@ -154,9 +154,11 @@ namespace StarfallVortex
                     "StarfallVortex", "WebView2");
                 Directory.CreateDirectory(profile);
 
-                // 禁用 HTTP 缓存，确保每次启动都加载最新的网页资源
+                // 禁用 HTTP 缓存，确保每次启动都加载最新的网页资源；
+                // 允许无手势自动播放，选歌试听才能在启动时直接响。
                 var options = new CoreWebView2EnvironmentOptions();
-                options.AdditionalBrowserArguments = "--disable-http-cache";
+                options.AdditionalBrowserArguments =
+                    "--disable-http-cache --autoplay-policy=no-user-gesture-required";
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, profile, options);
 
                 view = new WebView2();
